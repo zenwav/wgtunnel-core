@@ -27,6 +27,8 @@ object RootArgs {
      * id, for example).
      */
     fun canonicalNetwork(raw: String): InetNetwork? {
+        // The address parser reads an empty string as the loopback address.
+        if (raw.isBlank()) return null
         val network =
             try {
                 NetworkUtils.parseInetNetwork(raw)

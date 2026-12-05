@@ -36,7 +36,10 @@ object RootCommands {
 
     fun protectAllow(uid: Int): String = "ndc network protect allow $uid"
 
-    fun networkCreate(netId: Int): String = "ndc network create $netId vpn 1"
+    fun networkCreate(netId: Int): String {
+        requireValidNetId(netId)
+        return "ndc network create $netId vpn 1"
+    }
 
     fun linkUp(ifName: String, mtu: Int): String {
         requireValid(ifName)
@@ -44,6 +47,7 @@ object RootCommands {
     }
 
     fun interfaceAdd(netId: Int, ifName: String): String {
+        requireValidNetId(netId)
         requireValid(ifName)
         return "ndc network interface add $netId ${RootArgs.quote(ifName)}"
     }
@@ -51,6 +55,7 @@ object RootCommands {
     fun networkSetup(setup: NetworkSetup): List<String> {
         val netId = setup.netId
         val ifName = setup.ifName
+        requireValidNetId(netId)
         requireValid(ifName)
         val dev = RootArgs.quote(ifName)
         val commands = mutableListOf<String>()
@@ -145,8 +150,13 @@ object RootCommands {
     /**
      * Removes the rules and routes [session] added, then destroys its network. Rule deletions loop
      * because `ip rule del` removes one match per call and a rule can have been added twice.
+     *
+     * [session] may come from a file at rest, so nothing numeric in it is trusted: the table that
+     * gets flushed is always [DNS_TABLE], and a `netId` outside [NET_ID_MIN]..[NET_ID_MAX] is
+     * rejected with [IllegalArgumentException] instead of destroying some other network.
      */
     fun teardown(session: RootSession): List<String> {
+        requireValidNetId(session.netId)
         val commands = mutableListOf<String>()
         for (range in session.uidRanges) {
             for (ip in IP_COMMANDS) {
@@ -166,9 +176,9 @@ object RootCommands {
                     )
             }
         }
-        session.dnsTable?.let { table ->
-            commands += "ip route flush table $table"
-            commands += "ip -6 route flush table $table"
+        if (session.dnsTable != null) {
+            commands += "ip route flush table $DNS_TABLE"
+            commands += "ip -6 route flush table $DNS_TABLE"
         }
         commands += "ndc network destroy ${session.netId}"
         return commands
@@ -199,4 +209,9 @@ object RootCommands {
 
     private fun requireValid(ifName: String) =
         require(RootArgs.isValidInterfaceName(ifName)) { "Invalid interface name: $ifName" }
+
+    private fun requireValidNetId(netId: Int) =
+        require(netId in NET_ID_MIN..NET_ID_MAX) {
+            "netId $netId outside $NET_ID_MIN..$NET_ID_MAX"
+        }
 }
