@@ -44,6 +44,20 @@ add_custom_command(TARGET libam.so POST_BUILD
 		COMMENT "Install libam.so to jniLibs/${ANDROID_ABI}"
 )
 
+# Root mode helper (TUN handoff, DNS, cleanup watchdog)
+add_executable(libwgt-roothelper.so roothelper/roothelper.c)
+target_compile_options(libwgt-roothelper.so PUBLIC
+		-std=gnu11
+)
+target_link_libraries(libwgt-roothelper.so -ldl)
+add_custom_command(TARGET libwgt-roothelper.so POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${JNI_LIBS_DIR}"
+		COMMAND ${CMAKE_COMMAND} -E copy
+		"$<TARGET_FILE:libwgt-roothelper.so>"
+		"${JNI_LIBS_DIR}/libwgt-roothelper.so"
+		COMMENT "Install libwgt-roothelper.so to jniLibs/${ANDROID_ABI}"
+)
+
 # Go userspace and JNI and libam-go.so
 set(GO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../backend")
 set(AMGO_OUT "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libam-go.so")

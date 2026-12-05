@@ -26,7 +26,7 @@ android {
         all {
             externalNativeBuild {
                 cmake {
-                    targets("libam-go.so", "libam.so", "libam-quick.so")
+                    targets("libam-go.so", "libam.so", "libam-quick.so", "libwgt-roothelper.so")
                     arguments("-DGRADLE_USER_HOME=${project.gradle.gradleUserHomeDir}")
                     arguments("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
                 }
