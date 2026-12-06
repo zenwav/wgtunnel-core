@@ -522,9 +522,10 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
     // What a dead process can leave behind with no session file to describe it: rules at our
     // priorities, routes in the DNS table, and networks that still route through one of our
     // interfaces (only WG Tunnel names interfaces wgtun*). Only while no session is up: then
-    // none of it is anyone's. Best effort.
+    // none of it is anyone's. Best effort, and skipped without root rather than asking for it
+    // once per command.
     private fun sweepOrphansLocked() {
-        if (session != null) return
+        if (session != null || !shell.isRoot()) return
         runBestEffort(RootCommands.orphanSweep())
         val rules = readRules() ?: return
         RootRules.netIdsRoutingThroughPrefix(rules, WireGuardTunnelEngine.WGT_INTERFACE_PREFIX)
