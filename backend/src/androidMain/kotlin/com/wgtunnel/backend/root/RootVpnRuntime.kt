@@ -381,8 +381,10 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
             }
     }
 
-    // In the order of the spec's teardown: handle, watchdog, rules and table, network, fd, files.
-    // Each step is best effort. Without a session there is nothing to do.
+    // Handle, rules and table, network, watchdog, fd, files. The watchdog is told `done` only once
+    // netd has forgotten the network: if we die before that, it runs the cleanup script, which
+    // repeats the teardown (every step of it is safe to repeat). Each step is best effort. Without
+    // a session there is nothing to do.
     private fun teardownLocked() {
         stopWatchingVpnNetworks()
         val current = session ?: return
@@ -395,7 +397,6 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         } catch (t: Throwable) {
             log.w(t) { "Could not clear the VPN network handle" }
         }
-        current.tun.release(deliberate = true)
 
         var destroyed = true
         if (record != null) {
@@ -408,6 +409,7 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
                 }
         }
 
+        current.tun.release(deliberate = true)
         try {
             current.tun.pfd.close()
         } catch (e: IOException) {
