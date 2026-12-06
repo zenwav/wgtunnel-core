@@ -59,8 +59,9 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
     }
 
     fun clearVpnService() {
-        // A late VpnService.onDestroy after a VPN to Root switch must not wipe the root protector.
-        if (!rootVpnEnabled) BypassSocket.setSocketProtector(null)
+        // VpnService.onDestroy and onRevoke null the protector themselves just before this call.
+        // In root mode that would leave the engine's sockets unprotected, so put the root one back.
+        BypassSocket.setSocketProtector(if (rootVpnEnabled) RootVpnRuntime.get(context) else null)
         _vpnService.value = null
     }
 
@@ -76,6 +77,7 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
         // companion is required for foreground notification
         getCompanionService()
         if (rootVpnEnabled) {
+            stopVpnServiceBeforeRoot()
             val root = RootVpnRuntime.get(context)
             BypassSocket.setSocketProtector(root)
             delay(JNI_PROP_DELAY_MILLIS.milliseconds)
@@ -87,6 +89,25 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
         delay(JNI_PROP_DELAY_MILLIS.milliseconds)
         return vpnService
     }
+
+    // A VpnService still alive when the root session starts would tear down under it. Wait for its
+    // onDestroy, which clears _vpnService. stopVpnService() cannot be used: it clears _vpnService
+    // after its own short wait even if onDestroy has not run yet. This one keeps it set.
+    private suspend fun stopVpnServiceBeforeRoot() {
+        val service = _vpnService.value ?: return
+        // lockdown cannot coexist with root mode, and it must not be dropped by a root start
+        if (service.isKillSwitchActive) throw rootStartBlockedByVpnService()
+        service.shutdown()
+        val gone =
+            withTimeoutOrNull(ROOT_VPN_SERVICE_STOP_TIMEOUT_MILLIS.milliseconds) {
+                vpnServiceFlow.first { it == null }
+                true
+            } == true
+        if (!gone) throw rootStartBlockedByVpnService()
+    }
+
+    private fun rootStartBlockedByVpnService() =
+        BackendException.InternalError("VPN service did not stop before root mode start")
 
     actual suspend fun getOrCreateTunnelRuntime(): TunnelRuntime {
         return getTunnelServiceInternal()
@@ -209,6 +230,7 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
         const val JNI_PROP_DELAY_MILLIS = 50L
         const val SERVICE_START_TIMEOUT_MILLIS = 3_000L
         const val SERVICE_SHUTDOWN_TIMEOUT_MILLIS = 1_500L
+        const val ROOT_VPN_SERVICE_STOP_TIMEOUT_MILLIS = 5_000L
         const val SPECIAL_USE_SERVICE_TYPE_ID = 1 shl 30
         const val DEFAULT_MTU = 1280
 
