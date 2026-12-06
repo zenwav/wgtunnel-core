@@ -160,9 +160,35 @@ object RootCommands {
                 RootArgs.quote(ifName),
                 RootArgs.quote(socketName),
                 RootArgs.quote(token),
-                RootArgs.quote(cleanupScriptPath),
+                RootArgs.quote(watchdogCommand(ifName, cleanupScriptPath)),
             )
             .joinToString(" ")
+    }
+
+    /**
+     * What the helper's watchdog runs (`sh -c`) when the app dies without saying "done": the
+     * session's [cleanupScript] while that file exists. Uninstalling the app or clearing its
+     * storage deletes the script while the app is still being killed, so without it the command
+     * cleans up on its own, unless a newer session already owns [ifName]: everything at our
+     * priorities, the DNS table, and the networks in our netId range whose rules still look up
+     * [ifName]. The kernel releases a dying process's files in descending fd order, so when the
+     * watchdog connection has the highest number the TUN outlives it by a moment: the command waits
+     * up to a second for the link to go, and not at all once it has.
+     */
+    fun watchdogCommand(ifName: String, cleanupScriptPath: String): String {
+        requireValid(ifName)
+        val script = RootArgs.quote(cleanupScriptPath)
+        val dev = RootArgs.quote(ifName)
+        val table = ifName.replace(".", "\\.")
+        return "if [ -r $script ]; then exec /system/bin/sh $script; fi\n" +
+            "i=0; while [ \$i -lt 5 ] && ip link show dev $dev >/dev/null 2>&1; do " +
+            "sleep 0.2; i=\$((i+1)); done\n" +
+            "ip link show dev $dev >/dev/null 2>&1 && exit 0\n" +
+            orphanSweep().joinToString("\n") +
+            "\nfor v in $( (ip rule; ip -6 rule) | sed -n " +
+            "'s/.*fwmark 0x\\([0-9a-f]*\\)\\/0x[0-9a-f]* lookup $table *$/\\1/p' " +
+            "| sort -u); do n=$((0x\$v & 0xffff)); " +
+            "[ \$n -ge $NET_ID_MIN ] && [ \$n -le $NET_ID_MAX ] && ndc network destroy \$n; done\n"
     }
 
     /**
@@ -198,18 +224,47 @@ object RootCommands {
             commands += "ip route flush table $DNS_TABLE"
             commands += "ip -6 route flush table $DNS_TABLE"
         }
-        commands += "ndc network destroy ${session.netId}"
+        commands += networkDestroy(session.netId)
         return commands
     }
+
+    fun networkDestroy(netId: Int): String {
+        requireValidNetId(netId)
+        return "ndc network destroy $netId"
+    }
+
+    /**
+     * Removes every rule at our two priorities, in both families, and flushes the DNS table,
+     * whichever session they were left by. Only for when no session is up: they would be its own.
+     */
+    fun orphanSweep(): List<String> =
+        listOf(ROUTING_RULE_PRIORITY, DNS_RULE_PRIORITY).flatMap { pref ->
+            IP_COMMANDS.map { ip -> deleteRule(ip, "pref $pref") }
+        } + IP_COMMANDS.map { ip -> "$ip route flush table $DNS_TABLE" }
+
+    /** How the session file shows [id], the way kotlinx.serialization writes a [RootSession]. */
+    fun sessionMarker(id: String): String = "\"id\":\"$id\""
 
     /**
      * A script the root helper runs when the process dies without cleaning up: the [teardown]
      * commands, then it deletes the session file and itself.
+     *
+     * By the time the helper of a dead process runs it, a new session can have replaced the session
+     * file, so it does nothing if that file holds another session's id, and deletes the file only
+     * if it still holds [RootSession.id]. A missing session file means the app's storage was wiped
+     * (uninstall, cleared storage), which is exactly when it must clean up. It deletes itself last:
+     * once it is gone, it has finished.
      */
-    fun cleanupScript(session: RootSession, sessionFilePath: String, scriptPath: String): String =
-        "#!/system/bin/sh\n" +
+    fun cleanupScript(session: RootSession, sessionFilePath: String, scriptPath: String): String {
+        require(RootArgs.isValidSessionId(session.id)) { "Invalid session id: ${session.id}" }
+        val sessionFile = RootArgs.quote(sessionFilePath)
+        val ours = "grep -qF ${RootArgs.quote(sessionMarker(session.id))} $sessionFile 2>/dev/null"
+        return "#!/system/bin/sh\n" +
+            "[ ! -e $sessionFile ] || $ours || exit 0\n" +
             teardown(session).joinToString("\n") +
-            "\nrm -f ${RootArgs.quote(sessionFilePath)} ${RootArgs.quote(scriptPath)}\n"
+            "\nif $ours; then rm -f $sessionFile; fi\n" +
+            "rm -f ${RootArgs.quote(scriptPath)}\n"
+    }
 
     private fun helperDns(
         helperPath: String,

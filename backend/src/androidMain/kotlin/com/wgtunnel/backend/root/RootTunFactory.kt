@@ -81,8 +81,9 @@ internal class RootTunFactory(private val context: Context, private val shell: R
     private val random = SecureRandom()
 
     /**
-     * Creates the TUN device [ifName]. [cleanupScriptPath] is the script the helper's watchdog runs
-     * if this process dies; it must exist by the time the app could die with a session up.
+     * Creates the TUN device [ifName]. If this process dies, the helper's watchdog runs the script
+     * at [cleanupScriptPath], or cleans up on its own when that script is gone (see
+     * [RootCommands.watchdogCommand]).
      *
      * @throws BackendException.InternalError when root is missing, the helper fails, or it does not
      *   deliver the device within 5 seconds.

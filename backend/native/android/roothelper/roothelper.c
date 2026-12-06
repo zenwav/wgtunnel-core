@@ -4,12 +4,14 @@
 // wgt-roothelper: the parts of WG Tunnel's root mode that need native code. It runs as root
 // through su, one subcommand per call:
 //
-//   tun <ifname> <socket-name> <token> <cleanup-script>
+//   tun <ifname> <socket-name> <token> <cleanup-command>
 //     Creates the TUN interface <ifname> and hands its fd to the app over the abstract unix
 //     socket <socket-name>: connection 1 carries <token> with the fd in SCM_RIGHTS. Then forks a
 //     watchdog that keeps connection 2 open (it sends <token> "W"). If that connection ends
 //     before the app writes "done", the app died, and the watchdog runs
-//     /system/bin/sh <cleanup-script>. Exits once the fd is sent and the watchdog is connected.
+//     /system/bin/sh -c <cleanup-command>. The command is held in memory, so it still runs when
+//     the app's files were deleted as it was killed (uninstall, cleared storage). Exits once the
+//     fd is sent and the watchdog is connected.
 //
 //   dns <netid> <servers-csv> <domains-csv>
 //     Sets the DNS servers and search domains of netd network <netid> through the dnsresolver
@@ -74,7 +76,7 @@ static int
 usage(void)
 {
     fprintf(stderr,
-            "usage: " PROGRAM " tun <ifname> <socket-name> <token> <cleanup-script>\n"
+            "usage: " PROGRAM " tun <ifname> <socket-name> <token> <cleanup-command>\n"
             "       " PROGRAM " dns <netid> <servers-csv> <domains-csv>\n");
     return EXIT_USAGE;
 }
@@ -423,7 +425,7 @@ run_watchdog(const struct sockaddr_un *addr, socklen_t addr_len, const char *tok
     if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
         // Only the script's SIGPIPE behaviour differs; run it anyway.
     }
-    execl(SHELL_PATH, "sh", script, (char *)NULL);
+    execl(SHELL_PATH, "sh", "-c", script, (char *)NULL);
     _exit(127);
 }
 
@@ -493,8 +495,8 @@ cmd_tun(int argc, char **argv)
         print_error("token must be 1 to %d bytes", MAX_TOKEN_LEN);
         return usage();
     }
-    if (script[0] != '/') {
-        print_error("cleanup script must be an absolute path: '%s'", script);
+    if (script[0] == '\0') {
+        print_error("cleanup command must not be empty");
         return usage();
     }
 

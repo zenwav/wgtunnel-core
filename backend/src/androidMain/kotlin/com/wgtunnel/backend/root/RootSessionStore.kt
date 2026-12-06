@@ -10,7 +10,8 @@ import kotlinx.serialization.json.Json
 /**
  * The session file and cleanup script of the root VPN network that is currently up. Both live in
  * the no-backup directory: they describe state of this boot only and must not be restored from a
- * backup.
+ * backup. Each session has a cleanup script of its own, named after its [RootSession.id], so the
+ * script of a dead session can never be mistaken for the current one's.
  */
 internal class RootSessionStore(context: Context) {
     private val log = Logger.withTag("RootVpnRuntime")
@@ -18,9 +19,17 @@ internal class RootSessionStore(context: Context) {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    private val dir = context.noBackupFilesDir
 
-    val sessionFile = File(context.noBackupFilesDir, SESSION_FILE_NAME)
-    val cleanupScriptFile = File(context.noBackupFilesDir, CLEANUP_SCRIPT_NAME)
+    val sessionFile = File(dir, SESSION_FILE_NAME)
+
+    /** The cleanup script of the session [id], or null when [id] is not a session id. */
+    fun cleanupScriptFile(id: String): File? =
+        if (RootArgs.isValidSessionId(id)) {
+            File(dir, "${CLEANUP_SCRIPT_STEM}_$id$CLEANUP_SCRIPT_SUFFIX")
+        } else {
+            null
+        }
 
     /** The stored session, or null when there is none or it cannot be parsed. Never deletes. */
     fun read(): RootSession? {
@@ -41,23 +50,34 @@ internal class RootSessionStore(context: Context) {
         writeAtomically(sessionFile, json.encodeToString(session))
     }
 
-    /** Removes the session file and the cleanup script, which only make sense together. */
+    /** Removes the session file and every cleanup script, which only make sense together. */
     fun delete() {
-        for (file in listOf(sessionFile, cleanupScriptFile)) {
-            if (file.exists() && !file.delete()) log.w { "Could not delete ${file.name}" }
-        }
+        deleteFile(sessionFile)
+        deleteCleanupScripts()
+    }
+
+    /**
+     * Removes every cleanup script: each session's, and the single fixed-name one of builds before
+     * session ids.
+     */
+    fun deleteCleanupScripts() {
+        dir.listFiles()
+            ?.filter {
+                it.name.startsWith(CLEANUP_SCRIPT_STEM) && it.name.endsWith(CLEANUP_SCRIPT_SUFFIX)
+            }
+            ?.forEach(::deleteFile)
     }
 
     /** Writes the script the root helper's watchdog runs if the app dies with [session] up. */
     @Throws(IOException::class)
     fun writeCleanupScript(session: RootSession) {
+        val scriptFile =
+            requireNotNull(cleanupScriptFile(session.id)) {
+                "Invalid root VPN session id: ${session.id}"
+            }
         val script =
-            RootCommands.cleanupScript(
-                session,
-                sessionFile.absolutePath,
-                cleanupScriptFile.absolutePath,
-            )
-        writeAtomically(cleanupScriptFile, script)
+            RootCommands.cleanupScript(session, sessionFile.absolutePath, scriptFile.absolutePath)
+        writeAtomically(scriptFile, script)
     }
 
     /**
@@ -88,9 +108,14 @@ internal class RootSessionStore(context: Context) {
         }
     }
 
+    private fun deleteFile(file: File) {
+        if (file.exists() && !file.delete()) log.w { "Could not delete ${file.name}" }
+    }
+
     private companion object {
         const val SESSION_FILE_NAME = "root_vpn_session.json"
-        const val CLEANUP_SCRIPT_NAME = "root_vpn_cleanup.sh"
+        const val CLEANUP_SCRIPT_STEM = "root_vpn_cleanup"
+        const val CLEANUP_SCRIPT_SUFFIX = ".sh"
         const val BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
         const val UNKNOWN_BOOT_ID = "unknown"
     }

@@ -24,6 +24,17 @@ object RootRules {
     fun netIdsRoutingThrough(lines: List<String>, ifName: String): Set<Int> =
         lines.filter { tableOf(it) == ifName }.mapNotNullTo(HashSet(), ::netIdOf)
 
+    /**
+     * The netIds in [RootCommands.NET_ID_MIN]..[RootCommands.NET_ID_MAX] of the rules in [lines]
+     * that look up a table whose name starts with [prefix]. netd names a network's table after its
+     * interface, so with WG Tunnel's interface prefix these are root VPN networks of ours.
+     */
+    fun netIdsRoutingThroughPrefix(lines: List<String>, prefix: String): Set<Int> =
+        lines
+            .filter { tableOf(it)?.startsWith(prefix) == true }
+            .mapNotNullTo(HashSet(), ::netIdOf)
+            .filterTo(HashSet()) { it in RootCommands.NET_ID_MIN..RootCommands.NET_ID_MAX }
+
     private fun netIdOf(line: String): Int? =
         FWMARK.find(line)?.groupValues?.get(1)?.toLongOrNull(16)?.let {
             (it and NET_ID_MASK).toInt()

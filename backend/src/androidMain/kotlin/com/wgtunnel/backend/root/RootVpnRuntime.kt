@@ -24,15 +24,18 @@ import com.wgtunnel.backend.service.VpnRuntime
 import com.wgtunnel.backend.util.NetworkUtils
 import com.wgtunnel.parser.Config
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Supplies the engine's TUN without Android's VPN slot: root creates the TUN, registers it with
@@ -156,6 +159,7 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         // 1. One session at a time, and nothing left over from a dead process.
         teardownLocked()
         cleanupStaleLocked()
+        sweepOrphansLocked()
         val plan = plan(tunnel, config, fakeDns, extraRoutes)
 
         // 2. Before the engine bootstraps: peer DoH resolution already uses protected sockets.
@@ -165,20 +169,18 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         // 3. A link with our name would make the helper's TUNSETIFF attach to it.
         runOrThrow(deleteLinkIfPresent(plan.ifName))
 
-        // 4. The helper's watchdog runs whatever cleanup script exists if we die. Until this
-        // session has one, there must be none at all.
+        // 4. If we die, the helper's watchdog runs this session's own cleanup script, which does
+        // not exist until the session is saved. Earlier sessions' files were handled in step 1.
         store.delete()
-        val current =
-            Session(
-                plan.ifName,
-                tunFactory.create(plan.ifName, store.cleanupScriptFile.absolutePath),
-            )
+        val id = UUID.randomUUID().toString()
+        val scriptFile = checkNotNull(store.cleanupScriptFile(id)) { "Invalid session id $id" }
+        val current = Session(plan.ifName, tunFactory.create(plan.ifName, scriptFile.absolutePath))
         session = current
         protectFailureLogged.set(false)
 
         // 5. Once the session and its script are saved, a crash is cleaned up by the watchdog.
         val netId = createNetwork()
-        val created = RootSession(netId, plan.ifName, ownUid, store.bootId())
+        val created = RootSession(netId, plan.ifName, ownUid, store.bootId(), id = id)
         current.record = created
         persist(created)
 
@@ -412,21 +414,24 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
             log.w(e) { "Could not close the root TUN" }
         }
 
-        // If the network survived, the session file lets the next stale cleanup try again.
+        // If the network survived, the session file lets the next stale cleanup try again. The
+        // script goes either way: the watchdog was told `done` and never runs it, and the next
+        // stale cleanup would otherwise wait for it to finish.
         if (destroyed) {
             store.delete()
         } else {
+            store.deleteCleanupScripts()
             log.w {
                 "Root VPN network ${record?.netId} was not destroyed; kept for a later cleanup"
             }
         }
     }
 
-    private fun cleanupStaleLocked() {
+    private suspend fun cleanupStaleLocked() {
         // While a session is up, the session file is that session's.
         if (session != null) return
         if (!store.sessionFile.exists()) {
-            if (store.cleanupScriptFile.exists()) store.delete()
+            store.deleteCleanupScripts()
             return
         }
 
@@ -462,10 +467,21 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
             return
         }
 
+        val keep = tearDownStale(stale, commands)
+        // The dead process's watchdog may be running this session's script right now. Its rule
+        // deletes, table flush and file deletes would hit the session about to be set up, so it
+        // gets time to finish (it deletes itself last) before anything new exists.
+        awaitCleanupScript(stale.id)
+        if (keep) store.deleteCleanupScripts() else store.delete()
+    }
+
+    // Tears down the network [stale] describes. True when its session file must be kept for a later
+    // try.
+    private fun tearDownStale(stale: RootSession, commands: List<String>): Boolean {
         val rules = readRules()
         if (rules == null) {
             log.w { "Cannot read ip rules; keeping root VPN session ${stale.netId} for later" }
-            return
+            return true
         }
 
         // The netId may since have gone to a network that is not ours. Our rule priorities and DNS
@@ -476,18 +492,44 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
                     "removing only our rules"
             }
             runBestEffort(commands.dropLast(1))
-            store.delete()
-            return
+            return false
         }
 
         log.i { "Cleaning up stale root VPN network ${stale.netId} on ${stale.ifName}" }
         val destroyed = runBestEffort(commands)
         shell.run(deleteLinkIfPresent(stale.ifName))
-        if (destroyed) {
-            store.delete()
-        } else {
+        if (!destroyed) {
             log.w { "Stale root VPN network ${stale.netId} was not destroyed; kept for later" }
         }
+        return !destroyed
+    }
+
+    // Waits until the cleanup script of the session [id] is gone, polling, for at most
+    // STALE_SCRIPT_WAIT_MS. Sessions from before ids existed have no script of their own.
+    private suspend fun awaitCleanupScript(id: String) {
+        val script = store.cleanupScriptFile(id) ?: return
+        val finished =
+            withTimeoutOrNull(STALE_SCRIPT_WAIT_MS) {
+                while (script.exists()) delay(STALE_SCRIPT_POLL_MS)
+            }
+        if (finished == null) {
+            log.w { "Cleanup script ${script.name} still there after $STALE_SCRIPT_WAIT_MS ms" }
+        }
+    }
+
+    // What a dead process can leave behind with no session file to describe it: rules at our
+    // priorities, routes in the DNS table, and networks that still route through one of our
+    // interfaces (only WG Tunnel names interfaces wgtun*). Only while no session is up: then
+    // none of it is anyone's. Best effort.
+    private fun sweepOrphansLocked() {
+        if (session != null) return
+        runBestEffort(RootCommands.orphanSweep())
+        val rules = readRules() ?: return
+        RootRules.netIdsRoutingThroughPrefix(rules, WireGuardTunnelEngine.WGT_INTERFACE_PREFIX)
+            .forEach { netId ->
+                log.w { "Destroying orphaned root VPN network $netId" }
+                shell.run(RootCommands.networkDestroy(netId))
+            }
     }
 
     // One thread grants while the others wait, then each tries again. A grant that did not help
@@ -667,6 +709,8 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         private const val NETWORK_CREATE_ATTEMPTS = 5
         private const val NETWORK_HANDLE_MAGIC = 0xcafed00dL
         private const val PROTECT_GRANT_INTERVAL_MS = 10_000L
+        private const val STALE_SCRIPT_WAIT_MS = 5_000L
+        private const val STALE_SCRIPT_POLL_MS = 150L
         private const val UNKNOWN_BOOT_ID = "unknown"
         private const val IP_RULES = "ip rule show"
         private const val IP6_RULES = "ip -6 rule show"

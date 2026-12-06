@@ -13,6 +13,7 @@ object RootArgs {
     private val INTERFACE_NAME = Regex("^[A-Za-z0-9._-]{1,15}$")
     private val SEARCH_DOMAIN = Regex("^[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})*\\.?$")
     private val IP_LITERAL = Regex("^[0-9A-Fa-f:.]+$")
+    private val SESSION_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
     /** Wraps [arg] in single quotes, turning each embedded `'` into `'\''`. */
     fun quote(arg: String): String = "'" + arg.replace("'", "'\\''") + "'"
@@ -20,6 +21,9 @@ object RootArgs {
     fun isValidInterfaceName(name: String): Boolean = INTERFACE_NAME.matches(name)
 
     fun isValidSearchDomain(domain: String): Boolean = SEARCH_DOMAIN.matches(domain)
+
+    /** Whether [id] is a root session id: a lowercase UUID, as `UUID.toString()` writes it. */
+    fun isValidSessionId(id: String): Boolean = SESSION_ID.matches(id)
 
     /**
      * Parses an IP address or CIDR network without any DNS lookup. Returns null when [raw] is not
