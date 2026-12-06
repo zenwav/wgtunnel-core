@@ -4,10 +4,13 @@ import android.content.Intent
 import co.touchlab.kermit.Logger
 import com.wgtunnel.backend.AndroidApplicationProvider
 import com.wgtunnel.backend.ApplicationProvider
+import com.wgtunnel.backend.BackendRuntime
 import com.wgtunnel.backend.BypassSocket
 import com.wgtunnel.backend.exception.BackendException
 import com.wgtunnel.backend.model.KillSwitchConfig
+import com.wgtunnel.backend.root.RootVpnRuntime
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -42,7 +46,8 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
 
     internal fun set(service: VpnService) {
         _vpnService.value = service
-        BypassSocket.setSocketProtector(service)
+        // A system Always-on start can reach here in root mode; it must not take the protector.
+        if (!rootVpnEnabled) BypassSocket.setSocketProtector(service)
     }
 
     internal fun set(service: TunnelService) {
@@ -54,7 +59,8 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
     }
 
     fun clearVpnService() {
-        BypassSocket.setSocketProtector(null)
+        // A late VpnService.onDestroy after a VPN to Root switch must not wipe the root protector.
+        if (!rootVpnEnabled) BypassSocket.setSocketProtector(null)
         _vpnService.value = null
     }
 
@@ -69,6 +75,12 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
     actual suspend fun getOrCreateVpnRuntime(): VpnRuntime {
         // companion is required for foreground notification
         getCompanionService()
+        if (rootVpnEnabled) {
+            val root = RootVpnRuntime.get(context)
+            BypassSocket.setSocketProtector(root)
+            delay(JNI_PROP_DELAY_MILLIS.milliseconds)
+            return root
+        }
         val vpnService = getVpnService()
         // re-apply protector in case of restart
         BypassSocket.setSocketProtector(vpnService)
@@ -119,6 +131,11 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
     }
 
     actual suspend fun destroyVpnRuntime(tunnelIds: List<Int>) {
+        val root = RootVpnRuntime.get(context)
+        if (root.hasSession) {
+            root.teardown()
+            BypassSocket.setSocketProtector(null)
+        }
         stopVpnService()
         stopCompanionService()
     }
@@ -157,6 +174,9 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
     actual suspend fun setAllowedLocalNetworks(networks: Set<String>) = Unit
 
     actual suspend fun setKillSwitch(config: KillSwitchConfig?) {
+        if (rootVpnEnabled && config != null) {
+            throw BackendException.InternalError("Lockdown is not supported in root mode")
+        }
         if (config == null) {
             val service = _vpnService.value ?: return
             service.setKillSwitch(null)
@@ -194,5 +214,23 @@ actual class RuntimeManager actual constructor(applicationProvider: ApplicationP
 
         // Android-only
         var alwaysOnCallback: AlwaysOnCallback? = null
+
+        /** Root mode: the VPN runtime is [RootVpnRuntime], and `VpnService` is never used. */
+        @Volatile var rootVpnEnabled: Boolean = false
+
+        /**
+         * Removes the root network a dead process left behind. Returns without asking for root when
+         * there is no session file, so VPN mode users never get a root prompt.
+         */
+        suspend fun cleanupRootVpn() {
+            withContext(Dispatchers.IO) { RootVpnRuntime.get(appContext()).cleanupStale() }
+        }
+
+        /** Whether root is available, asking the root manager if needed. */
+        suspend fun requestRootAccess(): Boolean =
+            withContext(Dispatchers.IO) { RootVpnRuntime.get(appContext()).requestRoot() }
+
+        private fun appContext() =
+            (BackendRuntime.requireProvider() as AndroidApplicationProvider).context
     }
 }

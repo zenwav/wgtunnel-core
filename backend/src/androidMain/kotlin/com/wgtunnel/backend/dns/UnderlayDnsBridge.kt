@@ -12,7 +12,10 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 internal object UnderlayDnsBridge {
     private val log = Logger.withTag("UnderlayDnsBridge")
     private val underlayNetworkHandle = AtomicLong(0L)
-    private val vpnNetworkHandle = AtomicLong(0L)
+    private val vpnHandleLock = Any()
+    private var vpnServiceNetworkHandle = 0L
+    private var rootNetworkHandle = 0L
+    private var vpnNetworkHandle = 0L // what the native side currently has
 
     @OptIn(ExperimentalAtomicApi::class)
     private val underlayNetwork = AtomicReference<Network?>(null)
@@ -32,9 +35,29 @@ internal object UnderlayDnsBridge {
     }
 
     fun setVpnNetwork(network: Network?) {
-        val handle = network?.networkHandle ?: 0L
-        val previous = vpnNetworkHandle.exchange(handle)
+        synchronized(vpnHandleLock) {
+            vpnServiceNetworkHandle = network?.networkHandle ?: 0L
+            pushVpnHandleLocked()
+        }
+    }
+
+    /**
+     * The network of a root-made tunnel. It outranks [setVpnNetwork] while it is set, so a late
+     * `VpnService` callback clearing its own handle cannot cut the root tunnel's FakeDNS upstream.
+     */
+    fun setRootVpnNetwork(network: Network?) {
+        synchronized(vpnHandleLock) {
+            rootNetworkHandle = network?.networkHandle ?: 0L
+            pushVpnHandleLocked()
+        }
+    }
+
+    // The native side gets the root handle when there is one, else the VpnService's.
+    private fun pushVpnHandleLocked() {
+        val handle = if (rootNetworkHandle != 0L) rootNetworkHandle else vpnServiceNetworkHandle
+        val previous = vpnNetworkHandle
         if (previous != handle) {
+            vpnNetworkHandle = handle
             setVpnNetworkHandleNative(handle)
             log.d { "VPN network handle $previous to $handle" }
         }

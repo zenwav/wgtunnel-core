@@ -212,7 +212,7 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         }
 
         // FakeDNS binds its upstream sockets into the tunnel through this handle.
-        UnderlayDnsBridge.setVpnNetwork(
+        UnderlayDnsBridge.setRootVpnNetwork(
             Network.fromNetworkHandle((netId.toLong() shl 32) or NETWORK_HANDLE_MAGIC),
         )
         log.i {
@@ -389,7 +389,7 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
         log.i { "Tearing down root VPN network ${record?.netId ?: "(none)"} on ${current.ifName}" }
 
         try {
-            UnderlayDnsBridge.setVpnNetwork(null)
+            UnderlayDnsBridge.setRootVpnNetwork(null)
         } catch (t: Throwable) {
             log.w(t) { "Could not clear the VPN network handle" }
         }
