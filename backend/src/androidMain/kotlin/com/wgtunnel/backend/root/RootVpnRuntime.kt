@@ -617,8 +617,7 @@ internal class RootVpnRuntime private constructor(private val context: Context) 
 
     private fun failure(result: RootShellResult) =
         BackendException.InternalError(
-            "${result.command}: " +
-                result.err.joinToString("; ").ifBlank { "exit code ${result.code}" },
+            "${result.command}: " + result.output.ifBlank { "exit code ${result.code}" },
         )
 
     private fun hostNetwork(cidr: String): InetNetwork =

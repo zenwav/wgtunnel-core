@@ -10,8 +10,24 @@ internal data class RootShellResult(
     val out: List<String>,
     val err: List<String>,
 ) {
+    /**
+     * Exit code 0, and for `ndc`, which always exits 0, a `200` reply (or, for a destroy, a network
+     * that is already gone).
+     */
     val isSuccess: Boolean
-        get() = code == 0
+        get() =
+            code == 0 &&
+                (!command.startsWith(NDC_PREFIX) ||
+                    RootCommands.isNdcOk(out) ||
+                    RootCommands.isAlreadyDestroyed(command, out))
+
+    /** What the command printed, for a failure message: `ndc` replies on stdout only. */
+    val output: String
+        get() = (err + out).filter { it.isNotBlank() }.joinToString("; ")
+
+    private companion object {
+        const val NDC_PREFIX = "ndc "
+    }
 }
 
 /**
@@ -60,7 +76,7 @@ internal class RootShell {
                 )
             }
         if (!result.isSuccess) {
-            log.w { "Root command failed (exit ${result.code}): $command: ${result.err}" }
+            log.w { "Root command failed (exit ${result.code}): $command: ${result.output}" }
         }
         return result
     }

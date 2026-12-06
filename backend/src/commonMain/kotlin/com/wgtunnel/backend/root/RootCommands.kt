@@ -34,6 +34,24 @@ object RootCommands {
     private const val DNS_RULE_SELECTOR = "fwmark 0x20000/0x20000 iif lo"
     private val IP_COMMANDS = listOf("ip", "ip -6")
 
+    /**
+     * Whether an `ndc` command succeeded, judged by its stdout [out]. `ndc` exits 0 whatever
+     * happens and reports a failure only as its reply line (`400 0 ... failed (File exists)`), so
+     * it succeeded only when the last non-empty line is a `200` reply.
+     */
+    fun isNdcOk(out: List<String>): Boolean =
+        out.lastOrNull { it.isNotBlank() }?.trimStart()?.startsWith("200 ") == true
+
+    /**
+     * Whether [command] destroyed a network netd no longer has, judged by its stdout [out]. The
+     * network is gone, as asked: the cleanup script and a restarted app can race to destroy it.
+     */
+    fun isAlreadyDestroyed(command: String, out: List<String>): Boolean =
+        command.startsWith("ndc network destroy ") &&
+            out.lastOrNull { it.isNotBlank() }
+                ?.trimEnd()
+                ?.endsWith("(Machine is not on the network)") == true
+
     fun protectAllow(uid: Int): String = "ndc network protect allow $uid"
 
     fun networkCreate(netId: Int): String {
